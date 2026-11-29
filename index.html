@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="lv">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#2f6f5e">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Budžets">
+<title>Mans budžets</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Mans <span>budžets</span></h1>
+    <div class="month">
+      <button onclick="shift(-1)" aria-label="Iepriekšējais mēnesis">‹</button>
+      <b id="mLabel"></b>
+      <button onclick="shift(1)" aria-label="Nākamais mēnesis">›</button>
+      <button class="today-btn" onclick="M=CUR;render()">Šodien</button>
+    </div>
+  </header>
+  <div class="alerts" id="alerts"></div>
+  <nav id="tabs"></nav>
+  <main id="view"></main>
+  <footer>
+    <button class="btn ghost sm" onclick="exportData()">⬇ Lejupielādēt rezerves kopiju</button>
+    <button class="btn ghost sm" onclick="document.getElementById('imp').click()">⬆ Ielādēt kopiju</button>
+    <span class="ver" id="ver"></span>
+    <input type="file" id="imp" accept=".json" hidden onchange="importData(this)">
+  </footer>
+</div>
+<div class="modal-bg" id="mbg" onclick="if(event.target===this)closeModal()"><div class="modal" id="modal"></div></div>
+<div class="toast" id="toast"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
