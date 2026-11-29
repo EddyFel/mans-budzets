@@ -1,4 +1,4 @@
-const APP_VERSION='1.1.0';
+const APP_VERSION='1.2.0';
 const KEY='mans-budzets-v1';
 const MONTHS=['Janvāris','Februāris','Marts','Aprīlis','Maijs','Jūnijs','Jūlijs','Augusts','Septembris','Oktobris','Novembris','Decembris'];
 const now=new Date();
@@ -12,17 +12,18 @@ function load(){
   try{const r=localStorage.getItem(KEY);if(r){const d=JSON.parse(r);return Object.assign(blank(),d);}}catch(e){}
   return blank();
 }
-function blank(){return{income:[],bills:[],budgets:[],expenses:[],paid:{},goals:[],contrib:[],annual:[]}}
+function blank(){return{income:[],bills:[],budgets:[],expenses:[],paid:{},goals:[],contrib:[],annual:[],wishes:[],lastBackup:null,lastClosed:null,lastBudget:''}}
 const monthsBetween=(a,b)=>{const[ay,am]=a.split('-').map(Number),[by,bm]=b.split('-').map(Number);return(by-ay)*12+(bm-am)};
 
 /* krājmērķis konkrētā mēnesī */
 function goalInfo(g,ym){
   const savedBefore=(+g.initial||0)+sum(S.contrib.filter(c=>c.goalId===g.id&&c.ym<ym),c=>c.amount);
-  const done=S.contrib.find(c=>c.goalId===g.id&&c.ym===ym);
+  const done=S.contrib.find(c=>c.goalId===g.id&&c.ym===ym&&!c.extra);
+  const extraNow=sum(S.contrib.filter(c=>c.goalId===g.id&&c.ym===ym&&c.extra),c=>c.amount);
   const monthsLeft=g.deadline&&g.deadline>=ym?monthsBetween(ym,g.deadline)+1:1;
   const remaining=Math.max(0,g.target-savedBefore);
   const monthly=remaining>0?Math.ceil(remaining/monthsLeft*100)/100:0;
-  return{...g,savedBefore,saved:savedBefore+(done?done.amount:0),monthly,monthsLeft,doneThis:!!done,doneAmt:done?done.amount:0};
+  return{...g,savedBefore,saved:savedBefore+(done?done.amount:0)+extraNow,monthly,monthsLeft,doneThis:!!done,doneAmt:done?done.amount:0};
 }
 /* gada maksājuma uzkrājums konkrētā mēnesī */
 function annualInfo(a,ym){
@@ -72,11 +73,11 @@ function monthData(ym){
   const tOneSpent=sum(oneoff.filter(e=>!e.planned),e=>e.amount);
   const goals=S.goals.filter(g=>active(g,ym)).map(g=>goalInfo(g,ym)).filter(g=>g.monthly>0||g.doneThis);
   const annual=S.annual.filter(a=>active(a,ym)).map(a=>annualInfo(a,ym));
-  const tGoals=sum(goals,g=>g.doneThis?g.doneAmt:g.monthly);
+  const tGoals=sum(goals,g=>g.doneThis?g.doneAmt:g.monthly)+sum(S.contrib.filter(c=>c.extra&&c.ym===ym),c=>c.amount);
   const tReserve=sum(annual,a=>a.monthly);
   const spentAll=tBillsPaid+tBudgetSpent+tOneSpent;
   return{inc,bills,bInfo,oneoff,exp,tInc,tBills,tBillsPaid,tBudget,tBudgetSpent,tOne,tOneSpent,
-    goals, annual, tGoals, tReserve, bRemain:sum(bInfo,b=>Math.max(0,b.amount-b.used)),
+    goals, annual, tGoals, tReserve, tGoalsDone:sum(goals,g=>g.doneAmt)+sum(S.contrib.filter(c=>c.extra&&c.ym===ym),c=>c.amount), bRemain:sum(bInfo,b=>Math.max(0,b.amount-b.used)),
     free:tInc-tBills-tBudget-tOne-tGoals-tReserve, spentAll};
 }
 
@@ -94,7 +95,10 @@ function alerts(){
   d.exp.filter(e=>e.planned).forEach(e=>{const diff=+e.date.slice(8)-TODAY;if(diff>=0&&diff<=3)out.push(['info',`Ieplānots ${diff===0?'šodien':diff===1?'rīt':'pēc '+diff+' d.'}: ${e.name} — ${eur(e.amount)}`])});
   d.annual.filter(a=>a.due&&!a.paidNow).forEach(a=>out.push(['warn',`Šomēnes gada maksājums: ${a.name} — ${eur(a.amount)} (rezervē ${eur(a.reserved)})`]));
   if(d.free<0)out.push(['danger',`Šomēnes plāns pārsniedz ienākumus par ${eur(-d.free)}`]);
-  document.getElementById('alerts').innerHTML=out.map(([t,m,id])=>`<div class="alert ${t}"><span class="dot"></span><span>${esc(m)}</span>${id?`<button class="btn sm" onclick="togglePaid('${id}','${CUR}')">Samaksāts</button>`:''}</div>`).join('');
+  const hasData=S.bills.length+S.income.length+S.expenses.length>0;
+  const bDays=S.lastBackup?Math.floor((Date.now()-S.lastBackup)/864e5):null;
+  if(hasData&&(bDays===null||bDays>=14))out.push(['info',bDays===null?'Tev vēl nav rezerves kopijas — dati glabājas tikai šajā ierīcē':`Pēdējā rezerves kopija pirms ${bDays} dienām`,'backup']);
+  document.getElementById('alerts').innerHTML=out.map(([t,m,id])=>`<div class="alert ${t}"><span class="dot"></span><span>${esc(m)}</span>${id==='backup'?`<button class="btn sm" onclick="exportData()">Lejupielādēt</button>`:id?`<button class="btn sm" onclick="togglePaid('${id}','${CUR}')">Samaksāts</button>`:''}</div>`).join('');
 }
 
 /* ---------- skati ---------- */
@@ -191,6 +195,7 @@ function vSave(d){
         <div class="bar"><i class="save" style="width:${Math.min(pct,100)}%"></i></div></div>
         <button class="icon" onclick="editGoal('${g.id}')">✎</button></div>`}).join(''):'<div class="empty">Piemēram: Atvaļinājums 1200 € līdz jūlijam, Drošības spilvens 3000 €</div>'}
   </div>
+  ${vWishes()}
   <div class="card sec">
     <h2>Gada maksājumi <button class="btn sm" onclick="editAnnual()">+ Gada maksājums</button></h2>
     <div class="meta" style="font-size:13px;color:var(--muted);margin-bottom:8px">Lielie maksājumi reizi gadā — katru mēnesi tiek rezervēta 1/12 daļa (kopā ${eur(sum(annual,a=>a.monthly))}/mēn.).</div>
@@ -202,6 +207,94 @@ function vSave(d){
         <div class="bar"><i class="save" style="width:${a.reserved/a.amount*100}%"></i></div></div>
         <button class="icon" onclick="editAnnual('${a.id}')">✎</button></div>`).join(''):'<div class="empty">Piemēram: OCTA, KASKO, apdrošināšana, Ziemassvētku dāvanas, nekustamā īpašuma nodoklis</div>'}
   </div>`;
+}
+
+/* ---------- vēlmju saraksts (7 dienu noteikums) ---------- */
+const WAIT_DAYS=7;
+const todayStr=()=>CUR+'-'+pad(TODAY);
+const daysSince=ds=>Math.floor((new Date(todayStr())-new Date(ds))/864e5);
+function hourRate(){const m=sum(S.income.filter(i=>i.recurring&&active(i,CUR)),i=>i.amount);return m>0?m/168:0}
+function vWishes(){
+  const wait=S.wishes.filter(w=>w.status==='wait');
+  const saved=sum(S.wishes.filter(w=>w.status==='skipped'),w=>w.amount);
+  const hr=hourRate();
+  return `<div class="card sec">
+    <h2>Vēlmju saraksts <button class="btn sm" onclick="editWish()">+ Vēlme</button></h2>
+    <div class="meta" style="font-size:13px;color:var(--muted);margin-bottom:8px">Gribi kaut ko nopirkt? Ieliec šeit un pagaidi ${WAIT_DAYS} dienas. Ja vairs negribas — nauda paliek tev.${saved?` <b style="color:var(--accent)">Līdz šim ietaupīts ${eur(saved)}</b>`:''}</div>
+    ${wait.length?wait.map(w=>{const left=WAIT_DAYS-daysSince(w.added);return `
+      <div class="row">
+        <div class="main"><div class="name">${esc(w.name)}${left>0?`<span class="badge plan">vēl ${left} d.</span>`:'<span class="badge ok">Var lemt</span>'}</div>
+        <div class="meta">${hr?'≈ '+Math.round(w.amount/hr*10)/10+' darba stundas · ':''}pievienots ${fmtDate(w.added)}</div></div>
+        <div class="amt">${eur(w.amount)}</div>
+        <button class="btn sm ghost" onclick="skipWish('${w.id}')">Negribu</button>
+        <button class="btn sm" onclick="buyWish('${w.id}')">Pirkt</button></div>`}).join(''):'<div class="empty">Nav gaidošu vēlmju</div>'}
+  </div>`;
+}
+function editWish(){
+  modal('Jauna vēlme',[{k:'name',label:'Ko gribi nopirkt?',req:1},{k:'amount',label:'Cena (€)',type:'number',req:1}],{},
+    fd=>{S.wishes.push({id:uid(),...fd,added:todayStr(),status:'wait'})});
+}
+function buyWish(id){
+  const w=S.wishes.find(x=>x.id===id);
+  if(WAIT_DAYS-daysSince(w.added)>0&&!confirm(`Vēl nav pagājušas ${WAIT_DAYS} dienas. Tiešām pirkt?`))return;
+  w.status='bought';S.expenses.push({id:uid(),name:w.name,amount:w.amount,date:todayStr(),budgetId:'',planned:false});
+  save();render();toast('Pievienots tēriņos');
+}
+function skipWish(id){
+  const w=S.wishes.find(x=>x.id===id);
+  const goals=S.goals.filter(g=>active(g,CUR)&&goalInfo(g,CUR).saved<g.target);
+  if(!goals.length){w.status='skipped';save();render();toast('Ietaupīts '+eur(w.amount)+' 👏');return}
+  chooseModal(`Ietaupīts ${eur(w.amount)}! Pārlikt krājumos?`,goals.map(g=>[g.name,()=>{S.contrib.push({id:uid(),goalId:g.id,ym:CUR,amount:w.amount,extra:true})}]),'Nē, paturēt',()=>{},()=>{w.status='skipped'});
+}
+
+/* ---------- izvēles logs ---------- */
+let chooseActs=[];
+function chooseModal(title,opts,noLabel,noFn,always,text){
+  chooseActs=[...opts.map(o=>o[1]),noFn];
+  document.getElementById('modal').innerHTML=`<h3>${esc(title)}</h3>${text?`<p style="color:var(--muted);font-size:14px;margin-top:-6px">${text}</p>`:''}
+    <div style="display:flex;flex-direction:column;gap:8px">${opts.map((o,i)=>`<button class="btn" onclick="pickChoice(${i})">→ ${esc(o[0])}</button>`).join('')}
+    <button class="btn ghost" onclick="pickChoice(${opts.length})">${esc(noLabel)}</button></div>`;
+  window._chooseAlways=always;
+  document.getElementById('mbg').classList.add('on');
+}
+function pickChoice(i){chooseActs[i]();window._chooseAlways&&window._chooseAlways();save();closeModal();render()}
+
+/* ---------- mēneša noslēgums ---------- */
+function monthClose(){
+  if(!S.lastClosed){S.lastClosed=CUR;save();return}
+  if(S.lastClosed>=CUR)return;
+  const P=addMonths(CUR,-1), d=monthData(P);
+  const left=d.tInc-d.tBills-d.tBudgetSpent-d.tOneSpent-d.tGoalsDone-d.tReserve;
+  const done=()=>{S.lastClosed=CUR};
+  if(left<=0||!d.tInc){done();save();return}
+  const goals=S.goals.filter(g=>active(g,CUR)&&goalInfo(g,CUR).savedBefore<g.target);
+  const amt=Math.round(left*100)/100;
+  chooseModal(`${MONTHS[+P.slice(5)-1]} noslēgts: palika ${eur(amt)}`,[
+    ...goals.map(g=>[`Uz krājmērķi "${g.name}"`,()=>{S.contrib.push({id:uid(),goalId:g.id,ym:P,amount:amt,extra:true})}]),
+    ['Pārnest uz šo mēnesi',()=>{S.income.push({id:uid(),name:'Atlikums no '+MONTHS[+P.slice(5)-1].toLowerCase(),amount:amt,recurring:false,date:CUR+'-01'})}]
+  ],'Atstāt kontā',()=>{},done,'Kur likt pagājušā mēneša atlikumu?');
+}
+
+/* ---------- ātrā ievade ---------- */
+let qBudget='';
+function quickAdd(){
+  const bs=S.budgets.filter(b=>active(b,CUR));
+  qBudget=bs.find(b=>b.id===S.lastBudget)?S.lastBudget:'';
+  document.getElementById('modal').innerHTML=`<h3>Ātrs tēriņš</h3>
+    <form onsubmit="event.preventDefault();saveQuick()">
+    <input id="qAmt" class="qamt" type="number" inputmode="decimal" step="0.01" min="0" placeholder="0,00 €" required>
+    <div class="chips">${[['','Vienreizējs'],...bs.map(b=>[b.id,b.name])].map(([id,n])=>`<button type="button" class="chip ${id===qBudget?'on':''}" onclick="qBudget='${id}';document.querySelectorAll('.chip').forEach(c=>c.classList.remove('on'));this.classList.add('on')">${esc(n)}</button>`).join('')}</div>
+    <div class="f"><input id="qName" type="text" placeholder="Kam? (nav obligāti)" style="width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:10px;font-size:15px"></div>
+    <div class="actions"><button type="button" class="btn ghost" onclick="closeModal()">Atcelt</button><button class="btn">Saglabāt</button></div></form>`;
+  document.getElementById('mbg').classList.add('on');
+  setTimeout(()=>document.getElementById('qAmt').focus(),50);
+}
+function saveQuick(){
+  const amount=parseFloat(document.getElementById('qAmt').value)||0;if(!amount)return;
+  const b=S.budgets.find(x=>x.id===qBudget);
+  const name=document.getElementById('qName').value.trim()||(b?b.name:'Tēriņš');
+  S.expenses.push({id:uid(),name,amount,date:todayStr(),budgetId:qBudget,planned:false});
+  S.lastBudget=qBudget;save();closeModal();if(M!==CUR)M=CUR;render();toast(eur(amount)+' pievienots');
 }
 
 function vBills(d){
@@ -259,12 +352,6 @@ function togglePaid(id,ym){
   S.paid[ym]=S.paid[ym]||{};
   S.paid[ym][id]=!billPaid(b,ym);
   save();render();
-document.getElementById('ver').textContent='v'+APP_VERSION;
-
-/* ---------- PWA ---------- */
-if('serviceWorker' in navigator){
-  navigator.serviceWorker.register('./sw.js').catch(()=>{});
-}
 }
 function markSpent(id){const e=S.expenses.find(x=>x.id===id);e.planned=false;save();render();toast('Atzīmēts kā iztērēts')}
 
@@ -301,12 +388,6 @@ function modal(title,fields,obj,save,del){
 function submitModal(){
   const fd={};document.querySelectorAll('#modal [name]').forEach(el=>{fd[el.name]=el.type==='checkbox'?el.checked:el.type==='number'?parseFloat(el.value)||0:el.value});
   onSave(fd);save();closeModal();render();
-document.getElementById('ver').textContent='v'+APP_VERSION;
-
-/* ---------- PWA ---------- */
-if('serviceWorker' in navigator){
-  navigator.serviceWorker.register('./sw.js').catch(()=>{});
-}
 }
 function delModal(){if(confirm('Tiešām dzēst?')){onDel();save();closeModal();render()}}
 function closeModal(){document.getElementById('mbg').classList.remove('on')}
@@ -372,6 +453,7 @@ function exportData(){
   const blob=new Blob([JSON.stringify(S,null,2)],{type:'application/json'});
   const a=document.createElement('a');a.href=URL.createObjectURL(blob);
   a.download='budzets-'+new Date().toISOString().slice(0,10)+'.json';a.click();
+  S.lastBackup=Date.now();save();render();
   toast('Rezerves kopija lejupielādēta');
 }
 function importData(inp){
@@ -383,6 +465,9 @@ let tt;function toast(m){const t=document.getElementById('toast');t.textContent=
 document.addEventListener('keydown',e=>{if(e.key==='Escape')closeModal()});
 render();
 document.getElementById('ver').textContent='v'+APP_VERSION;
+monthClose();
+/* lūdz pārlūku neizdzēst datus, kad telefonā pietrūkst vietas */
+try{navigator.storage&&navigator.storage.persist&&navigator.storage.persist()}catch(e){}
 
 /* ---------- PWA ---------- */
 if('serviceWorker' in navigator){
