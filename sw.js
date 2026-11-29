@@ -1,5 +1,5 @@
 // Palielini VERSION pie katra atjauninājuma (tāpat kā APP_VERSION app.js failā)
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const CACHE = 'mans-budzets-' + VERSION;
 const ASSETS = [
   './', 'index.html', 'style.css', 'app.js', 'manifest.json',

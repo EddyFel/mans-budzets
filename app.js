@@ -1,4 +1,4 @@
-const APP_VERSION='1.0.0';
+const APP_VERSION='1.1.0';
 const KEY='mans-budzets-v1';
 const MONTHS=['Janvāris','Februāris','Marts','Aprīlis','Maijs','Jūnijs','Jūlijs','Augusts','Septembris','Oktobris','Novembris','Decembris'];
 const now=new Date();
@@ -12,7 +12,24 @@ function load(){
   try{const r=localStorage.getItem(KEY);if(r){const d=JSON.parse(r);return Object.assign(blank(),d);}}catch(e){}
   return blank();
 }
-function blank(){return{income:[],bills:[],budgets:[],expenses:[],paid:{}}}
+function blank(){return{income:[],bills:[],budgets:[],expenses:[],paid:{},goals:[],contrib:[],annual:[]}}
+const monthsBetween=(a,b)=>{const[ay,am]=a.split('-').map(Number),[by,bm]=b.split('-').map(Number);return(by-ay)*12+(bm-am)};
+
+/* krājmērķis konkrētā mēnesī */
+function goalInfo(g,ym){
+  const savedBefore=(+g.initial||0)+sum(S.contrib.filter(c=>c.goalId===g.id&&c.ym<ym),c=>c.amount);
+  const done=S.contrib.find(c=>c.goalId===g.id&&c.ym===ym);
+  const monthsLeft=g.deadline&&g.deadline>=ym?monthsBetween(ym,g.deadline)+1:1;
+  const remaining=Math.max(0,g.target-savedBefore);
+  const monthly=remaining>0?Math.ceil(remaining/monthsLeft*100)/100:0;
+  return{...g,savedBefore,saved:savedBefore+(done?done.amount:0),monthly,monthsLeft,doneThis:!!done,doneAmt:done?done.amount:0};
+}
+/* gada maksājuma uzkrājums konkrētā mēnesī */
+function annualInfo(a,ym){
+  const k=((+ym.slice(5)-a.month)%12+12)%12;
+  const months=Math.min(k===0?12:k,monthsBetween(a.from||ym,ym)+1);
+  return{...a,monthly:a.amount/12,reserved:Math.min(a.amount,a.amount*months/12),due:k===0,paidNow:!!(S.paid[ym]&&S.paid[ym]['a_'+a.id])};
+}
 function save(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){toast('Neizdevās saglabāt pārlūkā — lejupielādē rezerves kopiju!')}}
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
 const eur=n=>(Math.round(n*100)/100).toLocaleString('lv-LV',{minimumFractionDigits:2,maximumFractionDigits:2})+' €';
@@ -53,9 +70,14 @@ function monthData(ym){
   const tBudgetSpent=sum(bInfo,b=>b.spent);
   const tOne=sum(oneoff,e=>e.amount);
   const tOneSpent=sum(oneoff.filter(e=>!e.planned),e=>e.amount);
+  const goals=S.goals.filter(g=>active(g,ym)).map(g=>goalInfo(g,ym)).filter(g=>g.monthly>0||g.doneThis);
+  const annual=S.annual.filter(a=>active(a,ym)).map(a=>annualInfo(a,ym));
+  const tGoals=sum(goals,g=>g.doneThis?g.doneAmt:g.monthly);
+  const tReserve=sum(annual,a=>a.monthly);
   const spentAll=tBillsPaid+tBudgetSpent+tOneSpent;
   return{inc,bills,bInfo,oneoff,exp,tInc,tBills,tBillsPaid,tBudget,tBudgetSpent,tOne,tOneSpent,
-    free:tInc-tBills-tBudget-tOne, spentAll};
+    goals, annual, tGoals, tReserve, bRemain:sum(bInfo,b=>Math.max(0,b.amount-b.used)),
+    free:tInc-tBills-tBudget-tOne-tGoals-tReserve, spentAll};
 }
 
 /* ---------- paziņojumi (vienmēr par šo mēnesi) ---------- */
@@ -70,31 +92,40 @@ function alerts(){
   });
   d.bInfo.forEach(b=>{if(b.used>b.amount&&b.amount>0)out.push(['danger',`Budžets "${b.name}" pārsniegts par ${eur(b.used-b.amount)}`])});
   d.exp.filter(e=>e.planned).forEach(e=>{const diff=+e.date.slice(8)-TODAY;if(diff>=0&&diff<=3)out.push(['info',`Ieplānots ${diff===0?'šodien':diff===1?'rīt':'pēc '+diff+' d.'}: ${e.name} — ${eur(e.amount)}`])});
+  d.annual.filter(a=>a.due&&!a.paidNow).forEach(a=>out.push(['warn',`Šomēnes gada maksājums: ${a.name} — ${eur(a.amount)} (rezervē ${eur(a.reserved)})`]));
   if(d.free<0)out.push(['danger',`Šomēnes plāns pārsniedz ienākumus par ${eur(-d.free)}`]);
   document.getElementById('alerts').innerHTML=out.map(([t,m,id])=>`<div class="alert ${t}"><span class="dot"></span><span>${esc(m)}</span>${id?`<button class="btn sm" onclick="togglePaid('${id}','${CUR}')">Samaksāts</button>`:''}</div>`).join('');
 }
 
 /* ---------- skati ---------- */
-const TABS=[['overview','Pārskats'],['bills','Ikmēneša maksājumi'],['spend','Tēriņi un budžeti'],['income','Ienākumi']];
+const TABS=[['overview','Pārskats'],['bills','Ikmēneša maksājumi'],['spend','Tēriņi un budžeti'],['save','Krājumi'],['income','Ienākumi']];
 function render(){
   document.getElementById('mLabel').textContent=mLabel(M);
   document.getElementById('tabs').innerHTML=TABS.map(([k,l])=>`<button class="${TAB===k?'on':''}" onclick="TAB='${k}';render()">${l}</button>`).join('');
   alerts();
   const d=monthData(M);
-  document.getElementById('view').innerHTML={overview:vOverview,bills:vBills,spend:vSpend,income:vIncome}[TAB](d);
+  document.getElementById('view').innerHTML={overview:vOverview,bills:vBills,spend:vSpend,save:vSave,income:vIncome}[TAB](d);
 }
 
 function vOverview(d){
-  const parts=[['Maksājumi',d.tBills,'#3b5fb8'],['Budžeti',d.tBudget,'#2f6f5e'],['Vienreizējie',d.tOne,'#b7791f'],['Brīvs',Math.max(d.free,0),'#d9d4c7']];
-  const tot=Math.max(d.tInc,d.tBills+d.tBudget+d.tOne)||1;
+  const parts=[['Maksājumi',d.tBills,'#3b5fb8'],['Budžeti',d.tBudget,'#2f6f5e'],['Vienreizējie',d.tOne,'#b7791f'],['Krājumi',d.tGoals+d.tReserve,'#7a5cb8'],['Brīvs',Math.max(d.free,0),'#d9d4c7']];
+  const tot=Math.max(d.tInc,d.tBills+d.tBudget+d.tOne+d.tGoals+d.tReserve)||1;
+  const past=M<CUR, daysLeft=M===CUR?daysIn(M)-TODAY+1:daysIn(M);
+  const daily=Math.max(d.free,0)/daysLeft;
+  const hero=past?`
+      <small>Brīvā nauda — ${mLabel(M)}</small>
+      <div class="big">${eur(d.free)}</div>
+      <div class="sub">Mēneša rezultāts pēc maksājumiem, budžetiem, tēriņiem un krājumiem</div>`:`
+      <small>${M===CUR?'Šodien droši vari tērēt':'Dienā droši varēsi tērēt'}</small>
+      <div class="big">${eur(daily)}</div>
+      <div class="sub">Brīvā nauda ${eur(d.free)} · ${daysLeft} d. līdz mēneša beigām${d.bRemain?' · budžetos vēl '+eur(d.bRemain):''}</div>
+      ${forecast(d)}`;
   const upcoming=d.bills.filter(b=>!billPaid(b,M)).slice(0,5);
   const planned=d.exp.filter(e=>e.planned);
   return `
   <div class="grid g2">
     <div class="card hero ${d.free<0?'neg':''}">
-      <small>Brīvā nauda — ${mLabel(M)}</small>
-      <div class="big">${eur(d.free)}</div>
-      <div class="sub">Ienākumi mīnus maksājumi, budžeti un vienreizējie tēriņi (arī ieplānotie)</div>
+${hero}
     </div>
     <div class="card">
       <h2>Kur aiziet nauda</h2>
@@ -126,9 +157,57 @@ function billRow(b,ym){
     <div class="amt">${eur(b.amount)}</div>
     <button class="icon" onclick="editBill('${b.id}')" title="Labot">✎</button></div>`;
 }
+/* prognoze pēc līdzšinējā tēriņu tempa (tikai šim mēnesim) */
+function forecast(d){
+  if(M!==CUR||TODAY<3)return '';
+  const pace=(d.tBudgetSpent+d.tOneSpent)/TODAY;
+  if(!pace)return '';
+  const avail=d.tInc-d.tBills-d.tGoals-d.tReserve, proj=pace*daysIn(M);
+  let t;
+  if(proj<=avail)t=`Ar šo tempu mēneša beigās paliks ~${eur(avail-proj)}`;
+  else{const day=Math.floor(avail/pace);t=day<=TODAY?'Ar šo tempu nauda šomēnes jau ir iztērēta':`⚠ Ar šo tempu nauda beigsies ap ${day}. datumu`;}
+  return `<div class="forecast">${t}</div>`;
+}
+
+function goalRow(g,ym){
+  return `<div class="row ${g.doneThis?'done':''}">
+    <div class="chk ${g.doneThis?'on':''}" onclick="toggleGoal('${g.id}','${ym}')" title="Atzīmēt iemaksu">${g.doneThis?'✓':''}</div>
+    <div class="main"><div class="name">${esc(g.name)}<span class="badge save">Krājums</span></div>
+    <div class="meta">iekrāts ${eur(g.saved)} no ${eur(g.target)}</div></div>
+    <div class="amt">${eur(g.doneThis?g.doneAmt:g.monthly)}</div></div>`;
+}
+
+function vSave(d){
+  const goals=S.goals.filter(g=>active(g,M)).map(g=>goalInfo(g,M));
+  const annual=S.annual.filter(a=>active(a,M)).map(a=>annualInfo(a,M));
+  return `<div class="card">
+    <h2>Krājmērķi <button class="btn sm" onclick="editGoal()">+ Mērķis</button></h2>
+    <div class="meta" style="font-size:13px;color:var(--muted);margin-bottom:8px">Ikmēneša iemaksa tiek aprēķināta pati pēc termiņa. Atzīmē ķeksīti, kad pārskaitīji naudu uz krājkontu.</div>
+    ${goals.length?goals.map(g=>{const pct=g.target>0?g.saved/g.target*100:0;return `
+      <div class="row" style="flex-wrap:wrap">
+        <div class="chk ${g.doneThis?'on':''}" onclick="toggleGoal('${g.id}','${M}')">${g.doneThis?'✓':''}</div>
+        <div class="main"><div class="name">${esc(g.name)}${pct>=100?'<span class="badge ok">Sasniegts 🎉</span>':''}</div>
+        <div class="meta">${eur(g.saved)} no ${eur(g.target)}${g.deadline?' · līdz '+mLabel(g.deadline):''}${g.monthly?' · šomēnes '+eur(g.doneThis?g.doneAmt:g.monthly):''}</div>
+        <div class="bar"><i class="save" style="width:${Math.min(pct,100)}%"></i></div></div>
+        <button class="icon" onclick="editGoal('${g.id}')">✎</button></div>`}).join(''):'<div class="empty">Piemēram: Atvaļinājums 1200 € līdz jūlijam, Drošības spilvens 3000 €</div>'}
+  </div>
+  <div class="card sec">
+    <h2>Gada maksājumi <button class="btn sm" onclick="editAnnual()">+ Gada maksājums</button></h2>
+    <div class="meta" style="font-size:13px;color:var(--muted);margin-bottom:8px">Lielie maksājumi reizi gadā — katru mēnesi tiek rezervēta 1/12 daļa (kopā ${eur(sum(annual,a=>a.monthly))}/mēn.).</div>
+    ${annual.length?annual.map(a=>`
+      <div class="row" style="flex-wrap:wrap">
+        ${a.due?`<div class="chk ${a.paidNow?'on':''}" onclick="toggleAnnual('${a.id}','${M}')">${a.paidNow?'✓':''}</div>`:''}
+        <div class="main"><div class="name">${esc(a.name)}${a.due?'<span class="badge plan">Šomēnes</span>':''}</div>
+        <div class="meta">${eur(a.amount)} · ${MONTHS[a.month-1].toLowerCase()} · rezervē ${eur(a.reserved)} · ${eur(a.monthly)}/mēn.</div>
+        <div class="bar"><i class="save" style="width:${a.reserved/a.amount*100}%"></i></div></div>
+        <button class="icon" onclick="editAnnual('${a.id}')">✎</button></div>`).join(''):'<div class="empty">Piemēram: OCTA, KASKO, apdrošināšana, Ziemassvētku dāvanas, nekustamā īpašuma nodoklis</div>'}
+  </div>`;
+}
+
 function vBills(d){
   const autoT=sum(d.bills.filter(b=>b.auto),b=>b.amount);
-  return `<div class="card">
+  return `${d.goals.length?`<div class="card" style="margin-bottom:12px"><h2>Maksā sev vispirms</h2>${d.goals.map(g=>goalRow(g,M)).join('')}</div>`:''}
+  <div class="card">
     <h2>Ikmēneša maksājumi <button class="btn sm" onclick="editBill()">+ Pievienot</button></h2>
     <div class="meta" style="font-size:13px;color:var(--muted);margin-bottom:8px">Kopā ${eur(d.tBills)} · samaksāts ${eur(d.tBillsPaid)} · automātiskie ${eur(autoT)}. Ķeksīši katram mēnesim ir atsevišķi — jaunā mēnesī tie sākas no jauna.</div>
     ${d.bills.length?d.bills.map(b=>billRow(b,M)).join(''):'<div class="empty">Pievieno īri, internetu, telefonu, abonementus…</div>'}
@@ -188,6 +267,14 @@ if('serviceWorker' in navigator){
 }
 }
 function markSpent(id){const e=S.expenses.find(x=>x.id===id);e.planned=false;save();render();toast('Atzīmēts kā iztērēts')}
+
+function toggleGoal(id,ym){
+  const i=S.contrib.findIndex(c=>c.goalId===id&&c.ym===ym);
+  if(i>=0)S.contrib.splice(i,1);
+  else{const g=goalInfo(S.goals.find(x=>x.id===id),ym);if(!g.monthly){toast('Mērķis jau sasniegts');return}S.contrib.push({id:uid(),goalId:id,ym,amount:g.monthly});toast('Iemaksa '+eur(g.monthly)+' atzīmēta')}
+  save();render();
+}
+function toggleAnnual(id,ym){S.paid[ym]=S.paid[ym]||{};S.paid[ym]['a_'+id]=!S.paid[ym]['a_'+id];save();render()}
 
 function removeRecurring(list,id){
   const it=S[list].find(x=>x.id===id);
@@ -251,6 +338,23 @@ function editExp(id,budgetId){
     {k:'planned',label:'Ieplānots (vēl nav iztērēts)',type:'cb',hint:'Tiek ieskaitīts plānā, bet ne faktiskajos tēriņos'}],e,
     fd=>{if(id)Object.assign(e,fd);else S.expenses.push({id:uid(),...fd})},
     id?()=>{S.expenses=S.expenses.filter(x=>x.id!==id)}:null);
+}
+function editGoal(id){
+  const g=id?S.goals.find(x=>x.id===id):{};
+  modal(id?'Labot krājmērķi':'Jauns krājmērķis',[
+    {k:'name',label:'Kam krāj? (piem., Atvaļinājums)',req:1},{k:'target',label:'Mērķa summa (€)',type:'number',req:1},
+    {k:'deadline',label:'Līdz kuram mēnesim',type:'month',hint:'Tukšs = visu summu šomēnes'},
+    {k:'initial',label:'Jau iekrāts (€)',type:'number',def:0}],g,
+    fd=>{if(id)Object.assign(g,fd);else S.goals.push({id:uid(),from:M,...fd})},
+    id?()=>{S.goals=S.goals.filter(x=>x.id!==id);S.contrib=S.contrib.filter(c=>c.goalId!==id)}:null);
+}
+function editAnnual(id){
+  const a=id?S.annual.find(x=>x.id===id):{month:+M.slice(5)};
+  modal(id?'Labot gada maksājumu':'Jauns gada maksājums',[
+    {k:'name',label:'Nosaukums (piem., OCTA)',req:1},{k:'amount',label:'Summa gadā (€)',type:'number',req:1},
+    {k:'month',label:'Kurā mēnesī jāmaksā',type:'select',opts:MONTHS.map((m,i)=>[String(i+1),m])}],{...a,month:String(a.month)},
+    fd=>{fd.month=+fd.month;if(id)Object.assign(a,fd);else S.annual.push({id:uid(),from:M,...fd})},
+    id?()=>removeRecurring('annual',id):null);
 }
 function editInc(id){
   const i=id?S.income.find(x=>x.id===id):{date:defDate(),recurring:false};
